@@ -352,7 +352,7 @@ summary span { margin-left: auto; margin-right: 14px; font-weight: 500; color: v
 <script>
 (() => {
 'use strict';
-const VERSION = '2.0';
+const VERSION = '2.1';
 
 /* ================= constants ================= */
 // Accounts are set in Settings and saved in the Sheet. Before that existed, everyone had these four,
@@ -586,11 +586,40 @@ function errorWords(code) {
 }
 
 /* ================= money math ================= */
+// Card payments you log by hand, paired with the bank's copy once it imports (same card, same amount,
+// bank's copy dated from 3 days before to 7 days after yours). Each bank copy pairs with one of yours.
+const PAY_WAIT_DAYS = 10;
+function pairTransfers() {
+  // Only cards connected to a bank, and only payments from the day importing started.
+  const map = plaidMap(), since = {};
+  (db.plaid.items || []).forEach(it => (it.accounts || []).forEach(pa => {
+    const to = map[pa.id];
+    if (pa.type === 'credit' && to && to !== 'skip' && isDate(it.importFrom) && (!since[to] || it.importFrom < since[to])) since[to] = it.importFrom;
+  }));
+  const mine = db.tx.filter(t => t.type === 'transfer' && !isImport(t) && isDate(t.date) && since[t.account] && t.date >= since[t.account])
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const theirs = db.tx.filter(t => t.type === 'transfer' && isImport(t) && isDate(t.date));
+  const pairOf = new Map(), usedImports = new Set();
+  mine.forEach(m => {
+    const hit = theirs.find(b => !usedImports.has(b.id) && b.account === m.account &&
+      round2(num(b.amount)) === round2(num(m.amount)) &&
+      dayNum(b.date) - dayNum(m.date) >= -3 && dayNum(b.date) - dayNum(m.date) <= 7);
+    if (hit) { pairOf.set(m.id, hit.id); usedImports.add(hit.id); }
+  });
+  const today = dayNum(todayStr());
+  // Yours with no bank copy yet: still on its way (counted against the bank's numbers) or overdue (flagged).
+  const waiting = mine.filter(m => !pairOf.has(m.id) && !m.dupeOk && today - dayNum(m.date) <= PAY_WAIT_DAYS);
+  const overdue = mine.filter(m => !pairOf.has(m.id) && !m.dupeOk && today - dayNum(m.date) > PAY_WAIT_DAYS);
+  return { pairOf, usedImports, waiting, overdue };
+}
+
 function balances() {
   let chequing = 0;
   const owing = {};
   CARDS.forEach(c => { owing[c.id] = 0; });
+  const pairs = pairTransfers();
   db.tx.forEach(t => {
+    if (pairs.usedImports.has(t.id)) return;          // the bank's copy of a payment you already logged: count it once
     const a = num(t.amount);
     if (t.type === 'expense') { if (t.account in owing) owing[t.account] += a; else chequing -= a; }
     else if (t.type === 'income') chequing += a;
@@ -610,6 +639,12 @@ function balances() {
     if (a.card && pa.type === 'credit') { bankOwing[a.id] = (bankOwing[a.id] || 0) + num(pa.current); fromBank[a.id] = true; }
     else if (!a.card && pa.type === 'depository') { bankChequing += num(pa.current); fromBank.chequing = true; }
   }));
+  // The bank's numbers lag a payment by a few days, so subtract payments it hasn't shown yet.
+  pairs.waiting.forEach(t => {
+    const a = num(t.amount);
+    if (t.account in bankOwing) bankOwing[t.account] -= a;
+    if (fromBank.chequing) bankChequing -= a;
+  });
   Object.keys(bankOwing).forEach(k => { owing[k] = bankOwing[k]; });
   if (fromBank.chequing) chequing = bankChequing;
   Object.keys(owing).forEach(k => { owing[k] = round2(owing[k]); });
@@ -621,13 +656,17 @@ const isImport = t => t.source === 'plaid';
 const needsSort = t => isImport(t) && t.sort === 'tosort';
 // A hand-logged entry that looks like the same purchase: same account, type and amount, within 3 days.
 function dupeOf(t) {
-  if (!isImport(t) || t.dupeOk) return null;
+  if (!isImport(t) || t.dupeOk || t.type === 'transfer') return null;   // card payments pair up on their own
   return db.tx.find(m => !isImport(m) && m.type === t.type && m.account === t.account &&
     round2(num(m.amount)) === round2(num(t.amount)) && isDate(m.date) && isDate(t.date) &&
     Math.abs(dayNum(m.date) - dayNum(t.date)) <= 3) || null;
 }
-const toCheck = () => db.tx.filter(t => needsSort(t) || dupeOf(t))
-  .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+const overdueIds = () => new Set(pairTransfers().overdue.map(t => t.id));
+const toCheck = () => {
+  const late = overdueIds();
+  return db.tx.filter(t => needsSort(t) || dupeOf(t) || late.has(t.id))
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+};
 
 const billMonth = t => isMonth(t.forMonth) ? t.forMonth : monthOf(t.date);
 const billPayments = (billId, mk) => db.tx.filter(t => t.type === 'expense' && num(t.amount) > 0 && t.billId === billId && billMonth(t) === mk);
@@ -820,13 +859,16 @@ function txStrip(t) {
   if (needsSort(t)) main = 'To sort';
   if (t.note) extra.push(esc(t.note));
   const dupe = dupeOf(t);
+  const pairs = t.type === 'transfer' && !isImport(t) ? pairTransfers() : null;
+  const late = pairs && pairs.overdue.some(x => x.id === t.id);
+  if (pairs && pairs.waiting.some(x => x.id === t.id) && (db.plaid.items || []).length) extra.push('Waiting for the bank');
   const shown = t.type === 'income' ? '+' + moneyAbs(a)
     : t.type === 'adjust' ? (a < 0 ? '−' : '+') + moneyAbs(a)
     : (a < 0 ? '−' : '') + moneyAbs(a);
-  const act = needsSort(t) || dupe ? 'sort' : 'edit';
+  const act = late ? 'latepay' : needsSort(t) || dupe ? 'sort' : 'edit';
   return `<button class="strip t-${esc(t.type)} ${needsSort(t) ? 'unsorted' : ''}" data-act="${act}:${esc(t.id)}">
     <span class="s-amt num">${shown}</span>
-    <span class="s-main"><b>${main}</b>${dupe ? '<small class="dupe">Possible duplicate</small>' : ''}${extra.length ? `<small>${extra.join(', ')}</small>` : ''}</span>
+    <span class="s-main"><b>${main}</b>${dupe ? '<small class="dupe">Possible duplicate</small>' : ''}${late ? '<small class="dupe">Bank hasn\u2019t shown this</small>' : ''}${extra.length ? `<small>${extra.join(', ')}</small>` : ''}</span>
     <span class="s-acct">${where}</span>
     <span class="s-date">${fmtDay(t.date)}</span>
   </button>`;
@@ -1470,6 +1512,18 @@ function sortSheet(id) {
     <div class="actions"><button class="btn block" data-act="edit-full:${esc(t.id)}">More options</button></div>`);
 }
 
+function latePaySheet(id) {
+  const t = db.tx.find(x => x.id === id);
+  if (!t) return;
+  openSheet(`<h2>Payment to ${esc(acct(t.account).name)}</h2>
+    <div class="notice"><b>Your bank hasn\u2019t shown this yet</b>You logged ${moneyAbs(t.amount)} on ${fmtDay(t.date)}, but it hasn\u2019t come through from your bank after ${PAY_WAIT_DAYS} days, so the app has stopped subtracting it. Check your card app: if the payment went through, tap <i>It went through</i>. If it didn\u2019t, delete it.
+      <div class="row2">
+        <button class="btn" data-act="latepay-ok:${esc(t.id)}">It went through</button>
+        <button class="btn danger" data-act="tx-del:${esc(t.id)}">Delete</button>
+      </div></div>
+    <div class="actions"><button class="btn block" data-act="edit-full:${esc(t.id)}">Edit it</button></div>`);
+}
+
 /* ---------- accounts ---------- */
 function accountSheet(id, opts) {
   const a = id ? ALL_ACCOUNTS.find(x => x.id === id && !x.builtin) : null;
@@ -1894,6 +1948,14 @@ const actions = {
     toast('All set. Log your first expense.');
   },
   'sort': id => sortSheet(id),
+  'latepay': id => latePaySheet(id),
+  'latepay-ok': id => {
+    const t = db.tx.find(x => x.id === id);
+    if (!t) return closeSheet();
+    commit('tx.put', Object.assign({}, t, { dupeOk: '1' }));
+    closeSheet();
+    toast('Marked as paid');
+  },
   'sort-cat': arg => {
     const [id, cat] = arg.split('|');
     const t = db.tx.find(x => x.id === id);
