@@ -182,6 +182,27 @@ main { flex: 1; padding: 2px 14px 28px; }
 }
 .acct small { font-size: 12px; font-weight: 400; color: var(--muted); font-stretch: 85%; }
 .acct.primary { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.acct { min-width: 0; padding: 0 4px; }
+.clip { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.accts { grid-auto-rows: minmax(52px, auto); }
+.strip.unsorted .s-main b { color: var(--warn); }
+.s-main small.dupe { color: var(--neg); font-weight: 600; }
+.tocheck { margin-bottom: -4px; }
+.notice { margin: 4px 0 14px; padding: 10px 12px; border-radius: var(--r); border: 1px solid color-mix(in srgb, var(--neg) 45%, transparent); background: color-mix(in srgb, var(--neg) 8%, var(--tile)); font-size: 14px; }
+.notice b { display: block; color: var(--neg); margin-bottom: 2px; }
+.notice .row2 { display: flex; gap: 8px; margin-top: 10px; }
+.notice .row2 .btn { flex: 1; min-height: 40px; font-size: 14px; }
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 4px 0 12px; font-size: 15px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; font-weight: 500; }
+.bank { margin-top: 8px; padding: 10px 12px; border-radius: var(--r); background: var(--tile); border: 1px solid var(--line); }
+.bank-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.bank-head b { font-size: 16px; }
+.bank small { color: var(--muted); font-size: 13px; }
+.bank .warn { color: var(--neg); font-weight: 600; }
+.bank-acct { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
+.bank-acct:first-of-type { margin-top: 8px; }
+.bank-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .not-ready .acct, .not-ready .btn.primary { opacity: 0.45; }
 .explain { margin: 12px 2px 0; color: var(--muted); font-size: 14px; }
 .recent { margin-top: 22px; }
@@ -331,24 +352,27 @@ summary span { margin-left: auto; margin-right: 14px; font-weight: 500; color: v
 <script>
 (() => {
 'use strict';
-const VERSION = '1.1';
+const VERSION = '2.0';
 
 /* ================= constants ================= */
-const ACCOUNTS = [
-  { id: 'cobalt', name: 'Amex Cobalt', short: 'Cobalt', card: true },
-  { id: 'bonvoy', name: 'Amex Bonvoy', short: 'Bonvoy', card: true },
-  { id: 'scotia', name: 'Scotia Visa Infinite', short: 'Scotia', card: true },
-  { id: 'debit', name: 'Debit', short: 'Debit', card: false },
-  { id: 'other', name: 'Other', short: 'Other', card: false },
+// Accounts are set in Settings and saved in the Sheet. Before that existed, everyone had these four,
+// so a budget that was already running keeps them (same ids, so past entries still line up).
+const ORIGINAL_ACCOUNTS = [
+  { id: 'cobalt', name: 'Amex Cobalt', short: 'Cobalt', kind: 'card' },
+  { id: 'bonvoy', name: 'Amex Bonvoy', short: 'Bonvoy', kind: 'card' },
+  { id: 'scotia', name: 'Scotia Visa Infinite', short: 'Scotia', kind: 'card' },
+  { id: 'debit', name: 'Debit', short: 'Debit', kind: 'bank' },
 ];
-const CARDS = ACCOUNTS.filter(a => a.card);
+const OTHER_ACCOUNT = { id: 'other', name: 'Other', short: 'Other', card: false, builtin: true };
+let ALL_ACCOUNTS = [], ACCOUNTS = [], CARDS = [];   // ALL includes removed ones, so old entries still show a name
 const EXPENSE_CATS = ['Groceries', 'Eating out', 'Transport', 'Bills', 'Subscriptions', 'Shopping', 'Entertainment', 'Health', 'Other'];
 const BILL_KIND = { Bills: 'bill', Subscriptions: 'sub' };
 const INCOME_CATS = ['Paycheque', 'Other income'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const MON = MONTHS.map(m => m.slice(0, 3));
-const DEFAULTS = { payAmount: 1777, payAnchor: '2026-12-01', payEvery: 14, defaultAccount: 'cobalt' };
-const KEYS = { conf: 'budget.conf', server: 'budget.server', queue: 'budget.queue' };
+const DEFAULTS = { payAmount: 1777, payAnchor: '2026-12-01', payEvery: 14 };
+const PLAID_JS = 'https://cdn.plaid.com/link/v2/stable/link-initialize.js';
+const KEYS = { conf: 'budget.conf', server: 'budget.server', queue: 'budget.queue', link: 'budget.plaidLink' };
 
 /* ================= helpers ================= */
 const $ = (s, el = document) => el.querySelector(s);
@@ -383,7 +407,7 @@ const less = n => round2(n) === 0 ? moneyAbs(0) : (round2(n) > 0 ? '− ' : '+ '
 const more = n => round2(n) === 0 ? moneyAbs(0) : (round2(n) > 0 ? '+ ' : '− ') + moneyAbs(n);
 const parseAmt = s => { const n = parseFloat(String(s == null ? '' : s).replace(/[^0-9.\-]/g, '')); return Number.isFinite(n) ? round2(n) : 0; };
 const amtStr = n => { n = Math.abs(round2(n)); return Number.isInteger(n) ? String(n) : n.toFixed(2); };
-const acct = id => ACCOUNTS.find(a => a.id === id) || (id === 'chequing' ? { id, name: 'Chequing', short: 'Chequing' } : { id, name: id || 'Other', short: id || 'Other' });
+const acct = id => ALL_ACCOUNTS.find(a => a.id === id) || (id === 'chequing' ? { id, name: 'Chequing', short: 'Chequing' } : { id, name: id || 'Other', short: id || 'Other' });
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 function uid(prefix) {
   const a = new Uint32Array(2);
@@ -397,24 +421,46 @@ const BACKSPACE = '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="
 /* ================= storage & state ================= */
 const read = (k, fallback) => { try { const v = localStorage.getItem(k); return v == null ? fallback : JSON.parse(v); } catch (_) { return fallback; } };
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} };
-const blank = () => ({ tx: [], bills: [], debts: [], debtLog: [], settings: {} });
+const blank = () => ({ tx: [], bills: [], debts: [], debtLog: [], settings: {}, plaid: { configured: false, items: [] } });
 
 let conf = read(KEYS.conf, { api: '', key: '' }) || { api: '', key: '' };
 let server = read(KEYS.server, null);
 let queue = read(KEYS.queue, []) || [];
 let db = rebuild();
-const ui = { view: 'log', back: 'log', month: '', open: {}, connectMsg: '', connecting: false };
+const ui = { view: 'log', back: 'log', month: '', open: {}, connectMsg: '', connecting: false, ob: {} };
 let draft = newDraft();
-const net = { syncing: false, again: false, error: '', last: 0 };
+const net = { syncing: false, error: '', last: 0 };
 let sheetOpen = false, settingsOpen = false;
 
 function rebuild() {
   const s = server ? JSON.parse(JSON.stringify(server)) : blank();
   ['tx', 'bills', 'debts', 'debtLog'].forEach(k => { if (!Array.isArray(s[k])) s[k] = []; });
   if (!s.settings || typeof s.settings !== 'object') s.settings = {};
+  if (!s.plaid || !Array.isArray(s.plaid.items)) s.plaid = { configured: false, items: [] };
   queue.forEach(op => applyOp(s, op));
+  refreshAccounts(s);
   return s;
 }
+
+function parseJSON(v, fallback) { try { const x = JSON.parse(v); return x == null ? fallback : x; } catch (_) { return fallback; } }
+function storedAccounts(s) {
+  const raw = parseJSON((s || db).settings.accounts, null);
+  if (Array.isArray(raw)) return raw;
+  return isDate((s || db).settings.startDate) ? ORIGINAL_ACCOUNTS.map(a => Object.assign({}, a)) : [];
+}
+function refreshAccounts(s) {
+  const list = storedAccounts(s).map(a => ({
+    id: a.id, name: a.name || 'Account', short: a.short || a.name || 'Account', kind: a.kind === 'card' ? 'card' : 'bank',
+    card: a.kind === 'card', archived: !!a.archived,
+  }));
+  ALL_ACCOUNTS = list.concat(OTHER_ACCOUNT);
+  ACCOUNTS = list.filter(a => !a.archived).concat(OTHER_ACCOUNT);
+  CARDS = ACCOUNTS.filter(a => a.card);
+}
+function saveAccounts(list, extra) {
+  commit('settings.put', Object.assign({ accounts: JSON.stringify(list.map(a => ({ id: a.id, name: a.name, short: a.short, kind: a.kind, archived: a.archived || undefined }))) }, extra || {}));
+}
+const plaidMap = () => parseJSON(db.settings.plaidMap, {}) || {};
 
 // Mirrors applyOp_ in Code.gs so the app shows changes instantly, before they reach the Sheet.
 function applyOp(s, op) {
@@ -455,6 +501,7 @@ function commit(kind, data, opts) {
   queue.push(op);
   write(KEYS.queue, queue);
   applyOp(db, op);
+  if (kind === 'settings.put') refreshAccounts(db);
   if (!opts || !opts.quiet) render();
   scheduleSync(250);
   return op;
@@ -466,29 +513,37 @@ function cfg() {
     payAmount: num(s.payAmount) > 0 ? num(s.payAmount) : DEFAULTS.payAmount,
     payAnchor: isDate(s.payAnchor) ? s.payAnchor : DEFAULTS.payAnchor,
     payEvery: num(s.payEvery) > 0 ? Math.round(num(s.payEvery)) : DEFAULTS.payEvery,
-    defaultAccount: ACCOUNTS.some(a => a.id === s.defaultAccount) ? s.defaultAccount : DEFAULTS.defaultAccount,
+    defaultAccount: ACCOUNTS.some(a => a.id === s.defaultAccount && !a.builtin) ? s.defaultAccount : (ACCOUNTS[0] || OTHER_ACCOUNT).id,
     startDate: isDate(s.startDate) ? s.startDate : '',
   };
 }
 
 /* ================= sync with the Sheet ================= */
-let syncTimer = 0;
+let syncTimer = 0, chain = Promise.resolve();
 function scheduleSync(ms) { clearTimeout(syncTimer); syncTimer = setTimeout(sync, ms || 0); }
 
-async function sync() {
-  if (!conf.api || !conf.key) return false;
-  if (net.syncing) { net.again = true; return false; }
+// Requests run one at a time. A plain sync sends waiting changes and gets fresh data back;
+// call({ action: 'plaid.…' }) does the same plus a bank action, and resolves to the full reply.
+function call(extra) {
+  const p = chain.then(() => request(extra || null));
+  chain = p.catch(() => {});
+  return p;
+}
+async function sync() { const r = await call(null); return r.ok; }
+
+async function request(extra) {
+  if (!conf.api || !conf.key) return { ok: false };
   net.syncing = true;
   paintBar();
   const batch = queue.slice(0, 40);
-  let ok = false;
+  let ok = false, data = null;
   try {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 25000);
+    const timer = setTimeout(() => ctrl.abort(), extra ? 60000 : 25000);
     // No custom headers: keeps this a "simple" request, which Apps Script accepts from any site.
-    const res = await fetch(conf.api, { method: 'POST', body: JSON.stringify({ key: conf.key, ops: batch }), signal: ctrl.signal });
+    const body = Object.assign({}, extra || {}, { key: conf.key, ops: batch });
+    const res = await fetch(conf.api, { method: 'POST', body: JSON.stringify(body), signal: ctrl.signal });
     clearTimeout(timer);
-    let data;
     try { data = await res.json(); } catch (_) { throw new Error('bad_response'); }
     if (!data || !data.ok) { const e = new Error((data && data.error) || 'server_error'); e.fromServer = true; throw e; }
     const sent = new Set(batch.map(o => o.opId));
@@ -504,11 +559,9 @@ async function sync() {
     net.error = e.fromServer || e.message === 'bad_response' ? e.message : (navigator.onLine === false ? 'offline' : 'unreachable');
   }
   net.syncing = false;
-  const again = net.again;
-  net.again = false;
   render();
-  if (ok && (again || queue.length)) scheduleSync(150);
-  return ok;
+  if (ok && queue.length) scheduleSync(150);
+  return { ok, data };
 }
 
 function syncWords() {
@@ -544,9 +597,37 @@ function balances() {
     else if (t.type === 'transfer') { chequing -= a; if (t.account in owing) owing[t.account] -= a; }
     else if (t.type === 'adjust') { if (t.account === 'chequing') chequing += a; else if (t.account in owing) owing[t.account] += a; }
   });
+  // Accounts connected through Plaid use the bank's own numbers instead of the estimate.
+  const map = plaidMap();
+  const fromBank = { chequing: false };
+  let bankChequing = 0;
+  const bankOwing = {};
+  (db.plaid.items || []).forEach(it => (it.accounts || []).forEach(pa => {
+    const to = map[pa.id];
+    if (!to || to === 'skip' || pa.current == null) return;
+    const a = ACCOUNTS.find(x => x.id === to);
+    if (!a) return;
+    if (a.card && pa.type === 'credit') { bankOwing[a.id] = (bankOwing[a.id] || 0) + num(pa.current); fromBank[a.id] = true; }
+    else if (!a.card && pa.type === 'depository') { bankChequing += num(pa.current); fromBank.chequing = true; }
+  }));
+  Object.keys(bankOwing).forEach(k => { owing[k] = bankOwing[k]; });
+  if (fromBank.chequing) chequing = bankChequing;
   Object.keys(owing).forEach(k => { owing[k] = round2(owing[k]); });
-  return { chequing: round2(chequing), owing, owingTotal: sum(Object.values(owing)) };
+  return { chequing: round2(chequing), owing, owingTotal: sum(Object.values(owing)), fromBank };
 }
+
+/* ================= bank imports ================= */
+const isImport = t => t.source === 'plaid';
+const needsSort = t => isImport(t) && t.sort === 'tosort';
+// A hand-logged entry that looks like the same purchase: same account, type and amount, within 3 days.
+function dupeOf(t) {
+  if (!isImport(t) || t.dupeOk) return null;
+  return db.tx.find(m => !isImport(m) && m.type === t.type && m.account === t.account &&
+    round2(num(m.amount)) === round2(num(t.amount)) && isDate(m.date) && isDate(t.date) &&
+    Math.abs(dayNum(m.date) - dayNum(t.date)) <= 3) || null;
+}
+const toCheck = () => db.tx.filter(t => needsSort(t) || dupeOf(t))
+  .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 
 const billMonth = t => isMonth(t.forMonth) ? t.forMonth : monthOf(t.date);
 const billPayments = (billId, mk) => db.tx.filter(t => t.type === 'expense' && num(t.amount) > 0 && t.billId === billId && billMonth(t) === mk);
@@ -588,7 +669,7 @@ function monthData(mk) {
   const exp = txs.filter(t => t.type === 'expense');
   const inc = txs.filter(t => t.type === 'income');
   const spentBy = {};
-  ACCOUNTS.forEach(a => { spentBy[a.id] = 0; });
+  ALL_ACCOUNTS.forEach(a => { spentBy[a.id] = 0; });
   exp.forEach(t => { const k = t.account in spentBy ? t.account : 'other'; spentBy[k] = round2(spentBy[k] + num(t.amount)); });
   const byCat = {};
   exp.forEach(t => { const c = t.category || 'Other'; byCat[c] = round2((byCat[c] || 0) + num(t.amount)); });
@@ -735,13 +816,17 @@ function txStrip(t) {
   } else if (t.type === 'income') { main = esc(t.category || 'Income'); where = 'Chequing'; }
   else if (t.type === 'transfer') { main = `Paid off ${acct(t.account).short}`; where = 'Chequing'; }
   else { main = 'Balance fix'; where = acct(t.account).short; }
+  if (isImport(t) && t.payee) extra.unshift(esc(t.payee));
+  if (needsSort(t)) main = 'To sort';
   if (t.note) extra.push(esc(t.note));
+  const dupe = dupeOf(t);
   const shown = t.type === 'income' ? '+' + moneyAbs(a)
     : t.type === 'adjust' ? (a < 0 ? '−' : '+') + moneyAbs(a)
     : (a < 0 ? '−' : '') + moneyAbs(a);
-  return `<button class="strip t-${esc(t.type)}" data-act="edit:${esc(t.id)}">
+  const act = needsSort(t) || dupe ? 'sort' : 'edit';
+  return `<button class="strip t-${esc(t.type)} ${needsSort(t) ? 'unsorted' : ''}" data-act="${act}:${esc(t.id)}">
     <span class="s-amt num">${shown}</span>
-    <span class="s-main"><b>${main}</b>${extra.length ? `<small>${extra.join(', ')}</small>` : ''}</span>
+    <span class="s-main"><b>${main}</b>${dupe ? '<small class="dupe">Possible duplicate</small>' : ''}${extra.length ? `<small>${extra.join(', ')}</small>` : ''}</span>
     <span class="s-acct">${where}</span>
     <span class="s-date">${fmtDay(t.date)}</span>
   </button>`;
@@ -791,8 +876,8 @@ function viewLog() {
     const hint = !(amt > 0) ? 'Enter an amount' : !d.category ? 'Pick a category' : d.picking ? 'Pick which one, or log it without one' : verb;
     save = `<div class="saveto ${ready ? '' : 'not-ready'}">
       <span class="lbl" id="save-hint">${hint}</span>
-      <div class="accts" role="group" aria-labelledby="save-hint">${ACCOUNTS.map(a =>
-        `<button class="acct ${a.id === primary ? 'primary' : ''}" data-act="save:${a.id}" aria-label="${verb} ${a.name}">${a.short}</button>`).join('')}</div>
+      <div class="accts" style="grid-template-columns:repeat(${Math.min(ACCOUNTS.length, 5)},minmax(0,1fr))" role="group" aria-labelledby="save-hint">${ACCOUNTS.map(a =>
+        `<button class="acct ${a.id === primary ? 'primary' : ''}" data-act="save:${esc(a.id)}" aria-label="${verb} ${esc(a.name)}"><span class="clip">${esc(a.short)}</span></button>`).join('')}</div>
     </div>`;
   } else if (d.type === 'income') {
     pick = `<div class="grid2">${INCOME_CATS.map(c => `<button class="tile" aria-pressed="${d.category === c}" data-act="inc:${c}">${c}${c === 'Paycheque' ? `<small class="num">usually ${moneyAbs(s.payAmount)}</small>` : '<small>goes into chequing</small>'}</button>`).join('')}</div>`;
@@ -807,8 +892,9 @@ function viewLog() {
     const ready = amt > 0;
     save = `<div class="saveto ${ready ? '' : 'not-ready'}">
       <span class="lbl">${ready ? 'Pay off' : 'Enter an amount'}</span>
-      <div class="accts three">${CARDS.map(c =>
-        `<button class="acct" data-act="transfer:${c.id}" aria-label="Pay off ${c.name}">${c.short}<small class="num">owes ${money(b.owing[c.id])}</small></button>`).join('')}</div>
+      ${CARDS.length ? `<div class="accts" style="grid-template-columns:repeat(${Math.min(CARDS.length, 3)},minmax(0,1fr))">${CARDS.map(c =>
+        `<button class="acct" data-act="transfer:${esc(c.id)}" aria-label="Pay off ${esc(c.name)}"><span class="clip">${esc(c.short)}</span><small class="num">owes ${money(b.owing[c.id])}</small></button>`).join('')}</div>`
+        : '<p class="empty">No credit cards yet. Add one in settings.</p>'}
     </div>`;
   }
 
@@ -816,7 +902,8 @@ function viewLog() {
     <input class="note" data-in="note" placeholder="Note (optional)" value="${esc(d.note)}" maxlength="80" enterkeyhint="done" aria-label="Note">
   </div>`;
 
-  const recent = db.tx.filter(t => t.type !== 'adjust')
+  const check = toCheck();
+  const recent = db.tx.filter(t => t.type !== 'adjust' && !needsSort(t))
     .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))
     .slice(0, 5);
 
@@ -833,6 +920,10 @@ function viewLog() {
     ${meta}
     ${save}
   </section>
+  ${check.length ? `<section class="recent tocheck">
+    <h2>From your bank<span class="muted" style="font-size:14px;font-weight:500">${check.length} to check</span></h2>
+    <div class="strips">${check.map(txStrip).join('')}</div>
+  </section>` : ''}
   <section class="recent">
     <h2>Recent</h2>
     ${recent.length ? `<div class="strips">${recent.map(txStrip).join('')}</div>` : '<p class="empty">Your last five entries show up here. Tap one to change or delete it.</p>'}
@@ -893,12 +984,16 @@ function viewOverview() {
     const np = nextPayday(today);
     out += `<p class="sub">${left === 0 ? 'Last day of the month' : `${left} day${left === 1 ? '' : 's'} left`}. Next pay ${np === today ? 'today' : fmtDay(np)}.</p>
     <div class="ledger">
-      <div class="lrow"><span>Chequing (estimated)</span><span class="num">${money(b.chequing)}</span></div>
+      <div class="lrow"><span>Chequing ${b.fromBank.chequing ? '(from bank)' : '(estimated)'}</span><span class="num">${money(b.chequing)}</span></div>
       <div class="lrow"><span>Cards owing</span><span class="num">${less(b.owingTotal)}</span></div>
       <div class="lrow"><span>Bills and subscriptions left</span><span class="num">${less(m.unpaid)}</span></div>
       <div class="lrow"><span>Remaining anticipated income</span><span class="num">${more(m.payComing)}</span></div>
       <div class="lrow total"><span>Balance</span><span class="num ${b.chequing - b.owingTotal - m.unpaid + m.payComing < 0 ? 'neg' : ''}">${money(b.chequing - b.owingTotal - m.unpaid + m.payComing)}</span></div>
     </div>`;
+    const synced = (db.plaid.items || []).map(it => it.lastSync).filter(Boolean).sort().pop();
+    if (synced) out += `<p class="explain" style="margin-top:8px">Bank numbers as of ${new Date(synced).toLocaleString('en-CA', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.</p>`;
+    const nCheck = toCheck().length;
+    if (nCheck) out += `<button class="btn block" style="margin-top:12px" data-act="tab:log">${nCheck} bank entr${nCheck === 1 ? 'y' : 'ies'} to check</button>`;
   } else {
     out += `<p class="sub">Month closed</p>
     <div class="ledger">
@@ -913,7 +1008,7 @@ function viewOverview() {
   out += `<h2>Spent in ${monthName(mk)}<span class="num">${money(m.spent)}</span></h2>
   <table class="atable">
     <thead><tr><th>Account</th><th>Spent</th>${isCur ? '<th>Owing now</th>' : ''}</tr></thead>
-    <tbody>${ACCOUNTS.map(a => `<tr><td>${a.name}</td><td>${money(m.spentBy[a.id])}</td>${isCur ? `<td>${a.card ? money(owing[a.id]) : ''}</td>` : ''}</tr>`).join('')}</tbody>
+    <tbody>${ALL_ACCOUNTS.filter(a => !a.archived || m.spentBy[a.id]).map(a => `<tr><td>${esc(a.name)}</td><td>${money(m.spentBy[a.id] || 0)}</td>${isCur ? `<td>${a.card && a.id in owing ? money(owing[a.id]) : ''}</td>` : ''}</tr>`).join('')}</tbody>
   </table>`;
 
   // Bills and subscriptions
@@ -998,6 +1093,15 @@ function viewSettings() {
   const items = db.bills.slice().sort((a, b) => String(a.kind).localeCompare(String(b.kind)) || (num(a.dueDay) || 99) - (num(b.dueDay) || 99) || String(a.name).localeCompare(String(b.name)));
   return `<div class="settings">
   <section>
+    <h2>Accounts</h2>
+    ${accountRows()}
+    <button class="btn block" data-act="acct-new">Add an account</button>
+  </section>
+  <section>
+    <h2>Bank connections</h2>
+    ${bankSection()}
+  </section>
+  <section>
     <h2>Bills and subscriptions</h2>
     <div class="rows">${items.length ? items.map(b => `<button class="row" data-act="bill-edit:${esc(b.id)}"><span><b>${esc(b.name)}</b><small>${billWhen(b)}</small></span><span class="num">${money(b.amount)}</span></button>`).join('') : '<p class="empty">Nothing added yet. These count as still to pay each month until you log them.</p>'}</div>
     <button class="btn block" data-act="bill-new">Add a bill or subscription</button>
@@ -1013,7 +1117,7 @@ function viewSettings() {
   </section>
   <section>
     <h2>Logging</h2>
-    <label class="field"><span>Account picked by default</span><select data-in="defaultAccount">${ACCOUNTS.map(a => `<option value="${a.id}" ${a.id === s.defaultAccount ? 'selected' : ''}>${a.name}</option>`).join('')}</select></label>
+    <label class="field"><span>Account picked by default</span><select data-in="defaultAccount">${ACCOUNTS.filter(a => !a.builtin).map(a => `<option value="${esc(a.id)}" ${a.id === s.defaultAccount ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
   </section>
   <section>
     <h2>Balances</h2>
@@ -1047,12 +1151,43 @@ function viewConnect() {
   </section>`;
 }
 
+function accountRows() {
+  const map = plaidMap();
+  const linked = new Set(Object.values(map));
+  const list = ACCOUNTS.filter(a => !a.builtin);
+  return `<div class="rows">${list.length ? list.map(a => `<button class="row" data-act="acct-edit:${esc(a.id)}">
+      <span><b>${esc(a.name)}</b><small>${a.card ? 'Credit card' : 'Chequing or debit'}${a.id === cfg().defaultAccount ? ', default' : ''}${linked.has(a.id) ? ', connected to bank' : ''}</small></span>
+      <span class="muted" style="font-size:14px">Edit</span></button>`).join('')
+    : '<p class="empty">No accounts yet.</p>'}</div>`;
+}
+
+// First run for a new person: accounts, what they hold right now, and pay.
 function viewStart() {
+  const ob = ui.ob, s = cfg(), b = balances();
+  const pl = db.plaid || {};
+  const v = (k, d) => esc(ob[k] != null ? ob[k] : d);
+  const hasBank = ACCOUNTS.some(a => !a.builtin && !a.card);
+  const balanceFields = []
+    .concat(hasBank && !b.fromBank.chequing ? [['chequing', 'Chequing balance']] : [])
+    .concat(CARDS.filter(c => !b.fromBank[c.id]).map(c => [c.id, `${c.name}, amount owing`]));
   return `<section class="onboard">
-    <h1>Starting balances</h1>
-    <p>Enter what your accounts show right now. Everything you log from here on is tracked automatically.</p>
-    <label class="field"><span>Chequing balance</span><input data-fix="chequing" inputmode="decimal" placeholder="0.00"></label>
-    ${CARDS.map(c => `<label class="field"><span>${c.name}, amount owing</span><input data-fix="${c.id}" inputmode="decimal" placeholder="0.00"></label>`).join('')}
+    <h1>Set up your budget</h1>
+    <p>Three quick parts. You can change any of it later in settings.</p>
+    <h2 style="margin:18px 0 6px">Your accounts</h2>
+    <p>The cards and bank account you pay with${pl.configured ? '. Connecting your bank adds them for you' : ''}.</p>
+    ${accountRows()}
+    ${pl.configured ? '<button class="btn primary block" data-act="bank-connect">Connect a bank</button>' : ''}
+    <button class="btn block" style="margin-top:8px" data-act="acct-new">Add an account by hand</button>
+    <h2 style="margin:24px 0 6px">Starting balances</h2>
+    ${balanceFields.length ? `<p>What each one shows right now. Connected accounts fill in by themselves.</p>
+      ${balanceFields.map(([id, label]) => `<label class="field"><span>${esc(label)}</span><input data-fix="${esc(id)}" data-ob="fix-${esc(id)}" inputmode="decimal" placeholder="0.00" value="${v('fix-' + id, '')}"></label>`).join('')}`
+      : '<p>Nothing to enter: add an account first, or they\u2019re all connected to your bank.</p>'}
+    <h2 style="margin:24px 0 6px">Pay</h2>
+    <div class="pair">
+      <label class="field"><span>Usual paycheque</span><input data-ob="pay" inputmode="decimal" value="${v('pay', amtStr(s.payAmount))}"></label>
+      <label class="field"><span>Any payday</span><input data-ob="anchor" type="date" value="${v('anchor', s.payAnchor)}"></label>
+    </div>
+    <p class="explain" style="margin-top:0">Paid every two weeks from that day.</p>
     <div class="actions"><button class="btn primary block" data-act="start">Start tracking</button></div>
   </section>`;
 }
@@ -1162,6 +1297,7 @@ function saveTxEdit(id) {
     if (t.type === 'income') next.category = sv(el, 'category');
     if (t.type === 'transfer' || t.type === 'adjust') next.account = sv(el, 'account');
   }
+  if (needsSort(t)) next.sort = 'sorted';
   commit('tx.put', next);
   closeSheet();
   toast('Changes saved');
@@ -1275,7 +1411,13 @@ function debtPaySheet(id) {
 
 function fixSheet() {
   const b = balances();
-  const rows = [['chequing', 'Chequing balance', b.chequing]].concat(CARDS.map(c => [c.id, `${c.name} owing`, b.owing[c.id]]));
+  // Accounts connected to your bank already show the bank's own number, so they aren't listed.
+  const rows = (b.fromBank.chequing ? [] : [['chequing', 'Chequing balance', b.chequing]])
+    .concat(CARDS.filter(c => !b.fromBank[c.id]).map(c => [c.id, `${c.name} owing`, b.owing[c.id]]));
+  if (!rows.length) {
+    openSheet('<h2>Fix balances</h2><p class="explain" style="margin-top:0">Every account comes straight from your bank, so there\u2019s nothing to fix by hand.</p>');
+    return;
+  }
   openSheet(`<h2>Fix balances</h2>
     <p class="explain" style="margin-top:0">Type what your bank or card app shows. Leave a box empty if it already matches.</p>
     ${rows.map(([id, label, val]) => `<label class="field"><span>${label}</span><input data-fix="${id}" inputmode="decimal" placeholder="${amtStr(val)}"><small>App has ${money(val)}</small></label>`).join('')}
@@ -1300,6 +1442,234 @@ function applyFixes(container) {
     n++;
   });
   return n;
+}
+
+/* ---------- sorting a bank import ---------- */
+function sortSheet(id) {
+  const t = db.tx.find(x => x.id === id);
+  if (!t) return;
+  const dupe = dupeOf(t);
+  const cats = t.type === 'income' ? INCOME_CATS : EXPENSE_CATS;
+  const a = num(t.amount);
+  const kind = t.type === 'income' ? 'Income' : t.type === 'transfer' ? 'Card payment' : a < 0 ? 'Refund' : 'Purchase';
+  openSheet(`<h2>${esc(t.payee || kind)}</h2>
+    <dl class="facts">
+      <dt>Amount</dt><dd class="num">${t.type === 'income' ? '+' : a < 0 ? '−' : ''}${moneyAbs(a)}</dd>
+      <dt>${t.type === 'transfer' ? 'Card' : 'Account'}</dt><dd>${esc(t.type === 'income' ? 'Chequing' : acct(t.account).name)}</dd>
+      <dt>Date</dt><dd>${fmtDay(t.date)}</dd>
+      <dt>Type</dt><dd>${kind}, from your bank</dd>
+    </dl>
+    ${dupe ? `<div class="notice"><b>Possible duplicate</b>You logged ${moneyAbs(dupe.amount)}${dupe.category ? ` (${esc(dupe.category)})` : ''} on ${esc(acct(dupe.account).short)}, ${fmtDay(dupe.date)}. If it’s the same purchase, delete one of them.
+      <div class="row2">
+        <button class="btn" data-act="dupe-ok:${esc(t.id)}">Not a duplicate</button>
+        <button class="btn danger" data-act="dupe-del:${esc(t.id)}">Delete this one</button>
+      </div></div>` : ''}
+    ${needsSort(t) ? `<p class="explain" style="margin:0 2px 6px">Pick a category${t.category ? `. The highlighted one is a guess` : ''}.</p>
+    <div class="grid3" style="margin-top:0">${cats.map(c => `<button class="tile" aria-pressed="${t.category === c}" data-act="sort-cat:${esc(t.id)}|${esc(c)}">${c}</button>`).join('')}</div>
+    ${t.category ? `<div class="actions"><button class="btn primary block" data-act="sort-cat:${esc(t.id)}|${esc(t.category)}">Keep ${esc(t.category)}</button></div>` : ''}` : ''}
+    <div class="actions"><button class="btn block" data-act="edit-full:${esc(t.id)}">More options</button></div>`);
+}
+
+/* ---------- accounts ---------- */
+function accountSheet(id, opts) {
+  const a = id ? ALL_ACCOUNTS.find(x => x.id === id && !x.builtin) : null;
+  const isDefault = a && cfg().defaultAccount === a.id;
+  openSheet(`<h2>${a ? 'Edit account' : 'Add an account'}</h2>
+    ${field('Name', `<input data-f="name" value="${esc(a ? a.name : '')}" maxlength="40" placeholder="Amex Cobalt, TD chequing...">`)}
+    <div class="pair">
+      ${field('Type', `<select data-f="kind">${options([['card', 'Credit card'], ['bank', 'Chequing or debit']], a ? a.kind : 'card')}</select>`)}
+      ${field('Button label', `<input data-f="short" value="${esc(a ? a.short : '')}" maxlength="12" placeholder="Short name">`)}
+    </div>
+    <p class="explain" style="margin-top:0">The button label is what shows on the save buttons. Keep it short.</p>
+    <label class="check"><input type="checkbox" data-f="def" ${isDefault || (!a && !ACCOUNTS.some(x => !x.builtin)) ? 'checked' : ''}> Pick this one by default</label>
+    <div class="actions">
+      <button class="btn primary block" data-act="acct-save:${esc(id || '')}">Save</button>
+      ${a ? `<button class="btn danger block" data-act="acct-del:${esc(id)}">Remove</button>` : ''}
+    </div>
+    ${a ? '<p class="explain">Removing hides it from the logger. Past entries keep its name.</p>' : ''}`);
+}
+
+function saveAccount(id) {
+  const el = $('#sheet');
+  const name = String(sv(el, 'name') || '').trim();
+  if (!name) return nudge(el.querySelector('[data-f="name"]'), 'Give it a name');
+  const list = storedAccounts();
+  const kind = sv(el, 'kind') === 'bank' ? 'bank' : 'card';
+  const short = String(sv(el, 'short') || '').trim() || name;
+  let target = list.find(x => x.id === id);
+  if (target) Object.assign(target, { name, short, kind });
+  else { target = { id: uid('a'), name, short, kind }; list.push(target); }
+  const extra = {};
+  if (sv(el, 'def')) extra.defaultAccount = target.id;
+  saveAccounts(list, extra);
+  closeSheet();
+  toast(id ? 'Saved' : `Added ${name}`);
+}
+
+/* ---------- bank connections (Plaid) ---------- */
+function loadPlaidJs() {
+  if (window.Plaid) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const el = document.createElement('script');
+    el.src = PLAID_JS;
+    el.onload = () => resolve();
+    el.onerror = () => reject(new Error('load'));
+    document.head.appendChild(el);
+  });
+}
+
+function plaidWords(err) {
+  if (!err) return 'Something went wrong with the bank connection.';
+  if (err.code === 'plaid_not_setup') return 'Add your Plaid keys in Apps Script first (see the guide), then try again.';
+  if (err.code === 'INVALID_API_KEYS') return 'Plaid rejected the keys. Check PLAID_CLIENT_ID, PLAID_SECRET and PLAID_ENV in Apps Script.';
+  return err.message || 'Something went wrong with the bank connection.';
+}
+
+// itemId set: log back in to a bank that needs it. Otherwise connect a new one.
+async function connectBank(itemId, receivedRedirectUri) {
+  let token;
+  if (receivedRedirectUri) {
+    const saved = read(KEYS.link, null);
+    if (!saved || !saved.token) return;
+    token = saved.token; itemId = saved.itemId || '';
+  } else {
+    if (navigator.onLine === false) return toast('Connect to the internet first');
+    toast('Opening your bank’s login…');
+    const r = await call({ action: 'plaid.linkToken', itemId: itemId || undefined });
+    if (!r.ok) return toast(errorWords(net.error));
+    if (!r.data.linkToken) return toast(plaidWords(r.data.plaidError));
+    token = r.data.linkToken;
+    write(KEYS.link, { token, itemId: itemId || '' });
+  }
+  try { await loadPlaidJs(); } catch (_) { return toast('Couldn’t load the bank login. Check your connection.'); }
+  const handler = window.Plaid.create({
+    token,
+    receivedRedirectUri: receivedRedirectUri || undefined,
+    onSuccess: async (publicToken, meta) => {
+      write(KEYS.link, null);
+      if (itemId) {
+        const r = await call({ action: 'plaid.refresh', force: true });
+        toast(r.ok ? 'Reconnected' : errorWords(net.error));
+        return;
+      }
+      toast('Connecting…');
+      const r = await call({ action: 'plaid.exchange', publicToken, institution: meta && meta.institution ? meta.institution.name : 'Bank', importFrom: todayStr() });
+      if (!r.ok) return toast(errorWords(net.error));
+      if (!r.data.itemId) return toast(plaidWords(r.data.plaidError));
+      matchSheet(r.data.itemId);
+    },
+    onExit: err => {
+      write(KEYS.link, null);
+      if (err) toast(err.display_message || err.error_message || 'The bank login closed before finishing');
+    },
+  });
+  handler.open();
+}
+
+// A button label for a new account: "Chequing" for a chequing account, otherwise the name
+// without filler words, kept to whole words that fit.
+function shortLabel(pa) {
+  if (pa.type === 'depository') return pa.subtype === 'savings' ? 'Savings' : 'Chequing';
+  const words = String(pa.name).split(/\s+/).filter(w => w && !/^(card|account|the|american|express|credit|infinite|world|elite|rewards?)$/i.test(w));
+  let out = '';
+  for (const w of words) { const next = out ? `${out} ${w}` : w; if (next.length > 12) break; out = next; }
+  return out || String(pa.name).slice(0, 12);
+}
+
+// Suggest which app account a bank account is: same name, or the only one of its kind.
+function guessMatch(pa, list) {
+  const kind = pa.type === 'credit' ? 'card' : pa.type === 'depository' && pa.subtype !== 'savings' ? 'bank' : '';
+  if (!kind) return 'skip';
+  const pool = list.filter(a => a.kind === kind && !a.archived);
+  const words = String(pa.name).toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2 && !['card', 'amex', 'american', 'express', 'visa', 'mastercard', 'account', 'the'].includes(w));
+  const hit = pool.find(a => words.some(w => (a.name + ' ' + a.short).toLowerCase().includes(w)));
+  if (hit) return hit.id;
+  if (kind === 'bank' && pool.length === 1) return pool[0].id;
+  return 'new';
+}
+
+function matchSheet(itemId) {
+  const it = (db.plaid.items || []).find(x => x.itemId === itemId);
+  if (!it) return;
+  const list = storedAccounts();
+  const map = plaidMap();
+  const rows = (it.accounts || []).map(pa => {
+    const kind = pa.type === 'credit' ? 'card' : pa.type === 'depository' ? 'bank' : '';
+    const opts = [['skip', 'Don’t import']]
+      .concat(kind ? list.filter(a => a.kind === kind && !a.archived).map(a => [a.id, a.name]) : [])
+      .concat(kind ? [['new', `Add as new: ${pa.name}`]] : []);
+    const value = map[pa.id] && opts.some(o => o[0] === map[pa.id]) ? map[pa.id] : guessMatch(pa, list);
+    const label = `${esc(pa.name)}${pa.mask ? ` ••${esc(pa.mask)}` : ''}`;
+    return field(`${label} <span class="muted">(${pa.type === 'credit' ? 'credit card' : esc(pa.subtype || pa.type)})</span>`,
+      `<select data-match="${esc(pa.id)}">${options(opts, value)}</select>`);
+  }).join('');
+  openSheet(`<h2>Match your ${esc(it.institution)} accounts</h2>
+    <p class="explain" style="margin-top:0">Tell the app which account each one is. New purchases start coming in from today.</p>
+    ${rows}
+    <div class="actions"><button class="btn primary block" data-act="match-save:${esc(itemId)}">Save and import</button></div>`);
+}
+
+async function saveMatches(itemId) {
+  const it = (db.plaid.items || []).find(x => x.itemId === itemId);
+  if (!it) return closeSheet();
+  const list = storedAccounts();
+  const map = plaidMap();
+  let added = 0;
+  $$('#sheet [data-match]').forEach(sel => {
+    const pa = it.accounts.find(x => x.id === sel.dataset.match);
+    let v = sel.value;
+    if (v === 'new' && pa) {
+      const nameTaken = list.some(a => a.name === pa.name);
+      const acc = { id: uid('a'), name: nameTaken && pa.mask ? `${pa.name} ${pa.mask}` : pa.name, short: shortLabel(pa), kind: pa.type === 'credit' ? 'card' : 'bank' };
+      list.push(acc);
+      added++;
+      v = acc.id;
+    }
+    map[sel.dataset.match] = v;
+  });
+  const extra = { plaidMap: JSON.stringify(map) };
+  if (added) {
+    if (!list.some(a => a.id === db.settings.defaultAccount)) extra.defaultAccount = (list.find(a => a.kind === 'card') || list[0]).id;
+    saveAccounts(list, extra);
+  } else {
+    commit('settings.put', extra);
+  }
+  closeSheet();
+  toast('Importing…');
+  const r = await call({ action: 'plaid.refresh', force: true });
+  if (!r.ok) return toast(errorWords(net.error));
+  const n = toCheck().length;
+  toast(n ? `${n} entr${n === 1 ? 'y' : 'ies'} to check on the Log tab` : 'Connected. New purchases will show up as they post.');
+}
+
+function bankSection() {
+  const pl = db.plaid || { configured: false, items: [] };
+  const map = plaidMap();
+  const items = (pl.items || []).map(it => {
+    const when = it.lastSync ? new Date(it.lastSync).toLocaleString('en-CA', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'not yet';
+    const unmatched = (it.accounts || []).some(pa => !map[pa.id]);
+    return `<div class="bank">
+      <div class="bank-head"><b>${esc(it.institution)}</b><small>Checked ${when}</small></div>
+      ${it.error === 'login_required' ? '<small class="warn">Your bank needs you to log in again.</small>'
+        : it.error ? `<small class="warn">Problem: ${esc(it.error)}</small>`
+        : unmatched ? '<small class="warn">Match these accounts to start importing.</small>' : ''}
+      ${(it.accounts || []).map(pa => `<div class="bank-acct"><span>${esc(pa.name)}${pa.mask ? ` ••${esc(pa.mask)}` : ''}</span><span class="muted">${
+        !map[pa.id] ? 'not matched' : map[pa.id] === 'skip' ? 'not imported' : esc(acct(map[pa.id]).name)}</span></div>`).join('')}
+      <div class="bank-actions">
+        ${it.error === 'login_required' ? `<button class="btn small primary" data-act="bank-reconnect:${esc(it.itemId)}">Log in again</button>` : ''}
+        <button class="btn small" data-act="bank-match:${esc(it.itemId)}">Match accounts</button>
+        <button class="btn small danger" data-act="bank-remove:${esc(it.itemId)}">Disconnect</button>
+      </div>
+    </div>`;
+  }).join('');
+  if (!pl.configured) {
+    return `<p class="explain" style="margin:0 2px 10px">Connect your bank and cards so purchases come in automatically. Add your Plaid keys in Apps Script first (the guide shows how), then come back here.</p>
+      <button class="btn block" data-act="sync-now">I’ve added them, check again</button>`;
+  }
+  return `<p class="explain" style="margin:0 2px 10px">Purchases come in about once an hour after they post. You can still log anything by hand.</p>
+    ${items}
+    <button class="btn block" style="margin-top:10px" data-act="bank-connect">Connect a bank</button>
+    ${(pl.items || []).length ? '<button class="btn block" style="margin-top:8px" data-act="bank-refresh">Check for new purchases now</button>' : ''}`;
 }
 
 /* ================= toast ================= */
@@ -1510,10 +1880,77 @@ const actions = {
   },
   'start': () => {
     document.activeElement && document.activeElement.blur && document.activeElement.blur();
+    if (!ACCOUNTS.some(a => !a.builtin)) return toast('Add at least one account first');
+    const pay = parseAmt(ui.ob.pay != null ? ui.ob.pay : cfg().payAmount);
+    const anchor = ui.ob.anchor != null ? ui.ob.anchor : cfg().payAnchor;
+    if (!(pay > 0)) return toast('Enter your usual paycheque');
+    if (!isDate(anchor)) return toast('Pick any payday');
     ui.view = 'log';
     applyFixes($('#view'));
-    commit('settings.put', { startDate: todayStr() });
+    const list = storedAccounts();
+    commit('settings.put', { startDate: todayStr(), payAmount: pay, payAnchor: anchor, payEvery: 14, accounts: JSON.stringify(list),
+      defaultAccount: cfg().defaultAccount });
+    ui.ob = {};
     toast('All set. Log your first expense.');
+  },
+  'sort': id => sortSheet(id),
+  'sort-cat': arg => {
+    const [id, cat] = arg.split('|');
+    const t = db.tx.find(x => x.id === id);
+    if (!t) return closeSheet();
+    commit('tx.put', Object.assign({}, t, { category: cat, sort: 'sorted' }));
+    const left = toCheck().filter(x => x.id !== id);
+    if (left.length) { sortSheet(left[0].id); toast(`Saved as ${cat}. ${left.length} left`); }
+    else { closeSheet(); toast(`Saved as ${cat}`); }
+  },
+  'edit-full': id => editTxSheet(id),
+  'dupe-ok': id => {
+    const t = db.tx.find(x => x.id === id);
+    if (!t) return closeSheet();
+    commit('tx.put', Object.assign({}, t, { dupeOk: '1' }));
+    if (needsSort(db.tx.find(x => x.id === id))) sortSheet(id); else { closeSheet(); toast('Kept both'); }
+  },
+  'dupe-del': id => {
+    const t = db.tx.find(x => x.id === id);
+    if (!t) return closeSheet();
+    commit('tx.del', { id });
+    closeSheet();
+    toast('Deleted the bank copy', 'Undo', () => commit('tx.put', t));
+  },
+  'acct-new': () => accountSheet(''),
+  'acct-edit': id => accountSheet(id),
+  'acct-save': id => saveAccount(id),
+  'acct-del': (id, btn) => armDelete(btn, () => {
+    const list = storedAccounts();
+    const a = list.find(x => x.id === id);
+    if (a) a.archived = true;
+    const extra = {};
+    if (cfg().defaultAccount === id) { const next = list.find(x => !x.archived); extra.defaultAccount = next ? next.id : ''; }
+    saveAccounts(list, extra);
+    closeSheet();
+    toast('Removed');
+  }),
+  'bank-connect': () => connectBank(''),
+  'bank-reconnect': id => connectBank(id),
+  'bank-match': id => matchSheet(id),
+  'match-save': id => saveMatches(id),
+  'bank-remove': async (id, btn) => {
+    if (!btn.dataset.armed) {
+      btn.dataset.armed = '1';
+      btn.textContent = 'Tap again to disconnect';
+      setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = 'Disconnect'; } }, 3500);
+      return;
+    }
+    const r = await call({ action: 'plaid.remove', itemId: id });
+    toast(r.ok ? 'Disconnected. Past entries stay.' : errorWords(net.error));
+  },
+  'bank-refresh': async () => {
+    toast('Checking your bank\u2026');
+    const r = await call({ action: 'plaid.refresh', force: true });
+    if (!r.ok) return toast(errorWords(net.error));
+    if (r.data.plaidError) return toast(plaidWords(r.data.plaidError));
+    const n = toCheck().length;
+    toast(n ? `${n} entr${n === 1 ? 'y' : 'ies'} to check` : 'Up to date');
   },
 };
 
@@ -1530,6 +1967,7 @@ document.addEventListener('click', e => {
 });
 
 document.addEventListener('input', e => {
+  if (e.target.dataset.ob) ui.ob[e.target.dataset.ob] = e.target.value;
   if (e.target.dataset.in === 'note') draft.note = e.target.value;
 });
 document.addEventListener('change', e => {
@@ -1557,8 +1995,12 @@ document.addEventListener('focusout', () => {
 });
 
 window.addEventListener('online', () => scheduleSync(0));
+// Ask the Sheet to check the bank (it skips this if it checked in the last 10 minutes).
+function bankCheck() {
+  if (conf.api && conf.key && (db.plaid.items || []).length && navigator.onLine !== false) call({ action: 'plaid.refresh' });
+}
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { render(); scheduleSync(0); }
+  if (document.visibilityState === 'visible') { render(); scheduleSync(0); bankCheck(); }
 });
 setInterval(() => { if (queue.length && !net.syncing) sync(); }, 30000);
 
@@ -1578,7 +2020,13 @@ setInterval(() => { if (queue.length && !net.syncing) sync(); }, 30000);
     history.replaceState(null, '', location.pathname + location.search);
   }
   render();
-  if (conf.api && conf.key) sync();
+  if (conf.api && conf.key) sync().then(ok => { if (ok) bankCheck(); });
+  // Coming back from a bank that logs you in on its own site: finish connecting.
+  if (/[?&]oauth_state_id=/.test(location.search)) {
+    const back = location.href;
+    history.replaceState(null, '', location.pathname);
+    connectBank('', back);
+  }
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
