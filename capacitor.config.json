@@ -1,0 +1,11 @@
+{
+  "appId": "ca.budget.ethan",
+  "appName": "Budget",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0A1222"
+  }
+}
