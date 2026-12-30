@@ -330,6 +330,8 @@ summary span { margin-left: auto; margin-right: 14px; font-weight: 500; color: v
 .soonrow { display: flex; justify-content: space-between; padding: 4px 0; font-size: 15px; }
 .linkrow { display: flex; justify-content: space-between; align-items: center; min-height: 52px; font-size: 15px; font-weight: 600; }
 
+.onway { display: flex; justify-content: space-between; align-items: baseline; margin: 10px 0 2px; padding: 8px 10px; border: 1.5px dashed var(--lav-edge); border-radius: 10px; color: var(--ink); }
+.onway b { color: var(--lav-edge); }
 /* ---------- Debt ---------- */
 .debt { margin-top: 12px; padding: 12px 14px 14px; border-radius: var(--r); background: var(--tile); border: 1px solid var(--line); }
 .debt-head { display: flex; justify-content: space-between; align-items: center; }
@@ -416,7 +418,7 @@ summary span { margin-left: auto; margin-right: 14px; font-weight: 500; color: v
 <script>
 (() => {
 'use strict';
-const VERSION = '3.0';
+const VERSION = '3.1';
 
 /* ================= constants ================= */
 // Accounts are set in Settings and saved in the Sheet. Before that existed, everyone had these four,
@@ -663,18 +665,52 @@ function pairTransfers() {
   const mine = db.tx.filter(t => t.type === 'transfer' && !isImport(t) && isDate(t.date) && since[t.account] && t.date >= since[t.account])
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
   const theirs = db.tx.filter(t => t.type === 'transfer' && isImport(t) && isDate(t.date));
+  // Chequing's own copy of a card payment: the bank takes the money out days before the card shows it.
+  const sent = db.tx.filter(t => t.type === 'sent' && isDate(t.date)).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const same = (x, y) => round2(num(x.amount)) === round2(num(y.amount));
+  const gap = (later, earlier) => dayNum(later.date) - dayNum(earlier.date);
+
   const pairOf = new Map(), usedImports = new Set();
   mine.forEach(m => {
-    const hit = theirs.find(b => !usedImports.has(b.id) && b.account === m.account &&
-      round2(num(b.amount)) === round2(num(m.amount)) &&
-      dayNum(b.date) - dayNum(m.date) >= -3 && dayNum(b.date) - dayNum(m.date) <= 7);
+    const hit = theirs.find(b => !usedImports.has(b.id) && b.account === m.account && same(b, m) && gap(b, m) >= -3 && gap(b, m) <= 7);
     if (hit) { pairOf.set(m.id, hit.id); usedImports.add(hit.id); }
   });
+  // Your logged payment <-> chequing's copy (so chequing isn't charged twice).
+  const sentOf = new Map(), usedSent = new Set();
+  mine.forEach(m => {
+    const hit = sent.find(x => !usedSent.has(x.id) && same(x, m) && Math.abs(gap(x, m)) <= 5);
+    if (hit) { sentOf.set(m.id, hit.id); usedSent.add(hit.id); }
+  });
+  // Chequing's copy <-> the card's copy (the payment has arrived).
+  const arrived = new Set(), cardTaken = new Set();
+  sent.forEach(x => {
+    const hit = theirs.find(b => !cardTaken.has(b.id) && same(b, x) && gap(b, x) >= -2 && gap(b, x) <= 10);
+    if (hit) { arrived.add(x.id); cardTaken.add(hit.id); }
+  });
+
   const today = dayNum(todayStr());
+  const young = t => today - dayNum(t.date) <= PAY_WAIT_DAYS;
   // Yours with no bank copy yet: still on its way (counted against the bank's numbers) or overdue (flagged).
-  const waiting = mine.filter(m => !pairOf.has(m.id) && !m.dupeOk && today - dayNum(m.date) <= PAY_WAIT_DAYS);
-  const overdue = mine.filter(m => !pairOf.has(m.id) && !m.dupeOk && today - dayNum(m.date) > PAY_WAIT_DAYS);
-  return { pairOf, usedImports, waiting, overdue };
+  const waiting = mine.filter(m => !pairOf.has(m.id) && !m.dupeOk && young(m));
+  const overdue = mine.filter(m => !pairOf.has(m.id) && !m.dupeOk && !young(m));
+  // Left chequing, not on the card yet, and not one you logged (those are handled above).
+  const onWay = sent.filter(x => !arrived.has(x.id) && !usedSent.has(x.id) && young(x));
+  return { pairOf, usedImports, sentOf, waiting, overdue, onWay };
+}
+
+// Which connected card a bank line like "AMEX PAYMENT" is for. If the name fits more than one card
+// (Cobalt and Bonvoy are both Amex), pick the one that owes the most, so the pie and bars still add up.
+function guessCard(x, connected, owes) {
+  const text = String(x.payee || '').toUpperCase();
+  const tests = [[/AMEX|AMERICAN EXPRESS/, /amex|american express/i], [/SCOTIA/, /scotia/i], [/VISA/, /visa/i], [/MASTERCARD|MASTER CARD/, /master/i]];
+  let pool = connected;
+  for (const [inPayee, inName] of tests) {
+    if (!inPayee.test(text)) continue;
+    const hits = connected.filter(c => inName.test(c.name) || inName.test(c.short || ''));
+    if (hits.length) pool = hits;
+    break;
+  }
+  return pool.slice().sort((p, q) => (owes[q.id] || 0) - (owes[p.id] || 0))[0].id;
 }
 
 function balances() {
@@ -689,6 +725,7 @@ function balances() {
     else if (t.type === 'income') chequing += a;
     else if (t.type === 'transfer') { chequing -= a; if (t.account in owing) owing[t.account] -= a; }
     else if (t.type === 'adjust') { if (t.account === 'chequing') chequing += a; else if (t.account in owing) owing[t.account] += a; }
+    // 'sent' (chequing's copy of a card payment) only matters next to the bank's numbers, below.
   });
   // Accounts connected through Plaid use the bank's own numbers instead of the estimate.
   const map = plaidMap();
@@ -703,16 +740,27 @@ function balances() {
     if (a.card && pa.type === 'credit') { bankOwing[a.id] = (bankOwing[a.id] || 0) + num(pa.current); fromBank[a.id] = true; }
     else if (!a.card && pa.type === 'depository') { bankChequing += num(pa.current); fromBank.chequing = true; }
   }));
-  // The bank's numbers lag a payment by a few days, so subtract payments it hasn't shown yet.
+  // The banks lag a payment by a few days. Count each payment exactly once while it's on its way.
+  let loggedOnWay = 0;
   pairs.waiting.forEach(t => {
     const a = num(t.amount);
-    if (t.account in bankOwing) bankOwing[t.account] -= a;
-    if (fromBank.chequing) bankChequing -= a;
+    if (t.account in bankOwing) { bankOwing[t.account] -= a; loggedOnWay += a; }
+    if (fromBank.chequing && !pairs.sentOf.has(t.id)) bankChequing -= a;   // the bank hasn't taken it out yet either
   });
+  let onWay = loggedOnWay;
+  if (fromBank.chequing) {
+    const connected = CARDS.filter(c => c.id in bankOwing);
+    pairs.onWay.forEach(x => {
+      const a = num(x.amount);
+      if (!connected.length) return;                  // no card from the bank: log the payment to move it off the card
+      bankOwing[guessCard(x, connected, bankOwing)] -= a;
+      onWay += a;
+    });
+  }
   Object.keys(bankOwing).forEach(k => { owing[k] = bankOwing[k]; });
   if (fromBank.chequing) chequing = bankChequing;
   Object.keys(owing).forEach(k => { owing[k] = round2(owing[k]); });
-  return { chequing: round2(chequing), owing, owingTotal: sum(Object.values(owing)), fromBank };
+  return { chequing: round2(chequing), owing, owingTotal: sum(Object.values(owing)), fromBank, onWay: round2(onWay) };
 }
 
 /* ================= bank imports ================= */
@@ -720,7 +768,7 @@ const isImport = t => t.source === 'plaid';
 const needsSort = t => isImport(t) && t.sort === 'tosort';
 // A hand-logged entry that looks like the same purchase: same account, type and amount, within 3 days.
 function dupeOf(t) {
-  if (!isImport(t) || t.dupeOk || t.type === 'transfer') return null;   // card payments pair up on their own
+  if (!isImport(t) || t.dupeOk || t.type === 'transfer' || t.type === 'sent') return null;   // card payments pair up on their own
   return db.tx.find(m => !isImport(m) && m.type === t.type && m.account === t.account &&
     round2(num(m.amount)) === round2(num(t.amount)) && isDate(m.date) && isDate(t.date) &&
     Math.abs(dayNum(m.date) - dayNum(t.date)) <= 3) || null;
@@ -767,7 +815,7 @@ function nextPayday(from) {
 }
 
 function monthData(mk) {
-  const txs = db.tx.filter(t => monthOf(t.date) === mk)
+  const txs = db.tx.filter(t => monthOf(t.date) === mk && t.type !== 'sent')
     .sort((a, b) => (String(b.date) + (b.created || '')).localeCompare(String(a.date) + (a.created || '')));
   const exp = txs.filter(t => t.type === 'expense');
   const inc = txs.filter(t => t.type === 'income');
@@ -1017,7 +1065,7 @@ function viewLog() {
   </div>`;
 
   const check = toCheck();
-  const recent = db.tx.filter(t => t.type !== 'adjust' && !needsSort(t))
+  const recent = db.tx.filter(t => t.type !== 'adjust' && t.type !== 'sent' && !needsSort(t))
     .sort((a, b) => String(b.created || '').localeCompare(String(a.created || '')))
     .slice(0, 5);
 
@@ -1193,7 +1241,7 @@ function daySheet(date) {
   const mk = monthOf(date);
   const { days } = calendarData(mk);
   const x = days[date] || { pay: [], bills: [], spend: [], income: [] };
-  const entries = db.tx.filter(t => t.date === date && t.type !== 'adjust')
+  const entries = db.tx.filter(t => t.date === date && t.type !== 'adjust' && t.type !== 'sent')
     .sort((a, b) => String(a.created || '').localeCompare(String(b.created || '')));
   const inflow = sum(entries.filter(t => t.type === 'income'), t => t.amount);
   const outflow = sum(entries.filter(t => t.type === 'expense'), t => t.amount);
@@ -1227,6 +1275,7 @@ function viewOverview() {
       <span class="muted">Balance right now</span>
       <div class="big num ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
       <div class="eq"><span>Chequing <b class="num">${money(b.chequing)}</b></span><span class="muted">−</span><span>Cards owing <b class="num">${money(b.owingTotal)}</b></span></div>
+      ${b.onWay > 0 ? `<div class="onway"><span>On its way to cards</span><b class="num">${money(b.onWay)}</b></div><small class="muted">Already out of chequing and taken off what you owe, while the card catches up.</small><br>` : ''}
       <small class="muted">${b.fromBank.chequing ? 'Chequing from your bank. ' : 'Chequing is estimated from what you log. '}Only money that has actually moved: upcoming bills and pay aren\u2019t counted.</small>
     </div>`;
   const nCheck = toCheck().length;
@@ -2297,7 +2346,7 @@ setInterval(() => { if (queue.length && !net.syncing) sync(); }, 30000);
 })();
 
 // Exposed for testing only
-window.__budget = { balances, monthData, billsFor, paydays, autoForMonth, get db() { return db; }, get queue() { return queue; }, get draft() { return draft; } };
+window.__budget = { balances, refreshAccounts, render, get ui() { return ui; }, monthData, billsFor, paydays, autoForMonth, get db() { return db; }, get queue() { return queue; }, get draft() { return draft; } };
 })();
 </script>
 </body>

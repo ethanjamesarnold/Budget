@@ -1,6 +1,6 @@
 // Keeps the app working with no signal. Pages load from the phone's cache instantly,
 // then quietly refresh in the background so updates show up on the next open.
-const CACHE = 'budget-v3';
+const CACHE = 'budget-v3-1';
 const SHELL = [
   './',
   './index.html',
